@@ -1,20 +1,29 @@
-name: Gold Bot
+name: Gold Bot - Scheduled Runs
+
 on:
   schedule:
-    - cron: '0 7 * * *'
-    - cron: '0 12 * * *'
-    - cron: '30 14 * * *'
+    - cron: '0 8 * * 1-5'
+    - cron: '0 10 * * 1-5'
+    - cron: '0 12 * * 1-5'
+    - cron: '0 14 * * 1-5'
   workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
-  run:
+  run-bot:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-python@v4
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
-      - run: pip install yfinance requests
-      - run: python bot.py
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run Gold Bot
         env:
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python bot.py
