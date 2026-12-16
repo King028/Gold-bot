@@ -60,7 +60,7 @@ def get_data():
 def send_signals():
     news = check_news()
     if news:
-        send(f"⚪ NO TRADE - HIGH IMPACT NEWS\n\nNews: {news}\nWe wait because news can change Gold price suddenly.")
+        send(f"⚪ NO TRADE - HIGH IMPACT NEWS\n\nNews: {news}")
         return
     df_h1, df_m15 = get_data()
     price_h1 = float(df_h1['Close'].iloc[-1])
@@ -76,47 +76,56 @@ def send_signals():
     is_up = price_h1 > ema200_h1 and price_h1 > ema50_h1 and price_m15 > ema50_m15
     is_down = price_h1 < ema200_h1 and price_h1 < ema50_h1 and price_m15 < ema50_m15
     if not is_up and not is_down:
-        send(f"⚪ NO TRADE - No Clear Trend\n\nSpot Price: {spot:.2f}\nNews Check: Clear\n1H Trend and 15m do not agree, we wait. Next check in next session.")
+        send(f"⚪ NO TRADE\n\nSpot: {spot:.2f}\nNo clear trend, we wait for next best hour.")
         return
     direction = "BUY" if is_up else "SELL"
-    emoji = "🟢" if is_up else "🔴"
+    word = "BELOW" if is_up else "ABOVE"
     sign = 1 if is_up else -1
     e1 = spot
-    sl1 = e1 - sign*6.0
-    tp1 = e1 + sign*12.0
+    sl1 = e1 - sign*12.0
+    tp1_1 = e1 + sign*6.0
+    tp1_2 = e1 + sign*13.0
+    tp1_3 = e1 + sign*20.0
     e2 = float(df_m15['Close'].ewm(span=50).mean().iloc[-1]) - 25.0
-    sl2 = e2 - sign*6.0
-    tp2 = e2 + sign*12.0
+    if (direction == "BUY" and e2 >= spot) or (direction == "SELL" and e2 <= spot):
+        e2 = spot
+    sl2 = e2 - sign*12.0
+    tp2_1 = e2 + sign*6.0
+    tp2_2 = e2 + sign*13.0
+    tp2_3 = e2 + sign*20.0
     e3 = (high_20 - 25.0) if is_up else (low_20 - 25.0)
-    sl3 = e3 - sign*8.0
-    tp3 = e3 + sign*16.0
-    send(f"""{emoji} GOLD {direction} - 3 SIGNALS FOR THIS SESSION - Pick ONLY 1
+    if (direction == "BUY" and e3 <= spot) or (direction == "SELL" and e3 >= spot):
+        e3 = spot
+    sl3 = e3 - sign*12.0
+    tp3_1 = e3 + sign*6.0
+    tp3_2 = e3 + sign*13.0
+    tp3_3 = e3 + sign*20.0
+    send(f"""Instant Execution Signal
 
-Spot: {spot:.2f} | 1H Trend: {'UP' if is_up else 'DOWN'} | News: Clear
+XAUUSD {direction} NOW
+{word} {e1:.0f}
 
---- SIGNAL 1: TREND / MARKET ---
-Enter NOW at Market
-Entry: {e1:.2f}
-SL: {sl1:.2f} (Risk $0.60)
-TP: {tp1:.2f} (Reward $1.20)
-Use: If you want to enter immediately
+SL: {sl1:.0f}
+TP1: {tp1_1:.0f}
+TP2: {tp1_2:.2f}
+TP3: {tp1_3:.2f}
 
---- SIGNAL 2: PULLBACK / LIMIT ---
-Wait for price to come back
-Entry: {e2:.2f} LIMIT
+As Always, Trade Safe with the appropriate lot size and EP Range.
+Lot: 0.01
+
+--- SIGNAL 2: PULLBACK ---
+XAUUSD {direction} LIMIT
+Entry: {e2:.2f}
 SL: {sl2:.2f}
-TP: {tp2:.2f}
-Use: Best entry, less risk. Put as Limit Order.
+TP1: {tp2_1:.2f} | TP2: {tp2_2:.2f} | TP3: {tp2_3:.2f}
 
 --- SIGNAL 3: BREAKOUT ---
-Only if price breaks out
-Entry: {e3:.2f} STOP
+XAUUSD {direction} STOP
+Entry: {e3:.2f}
 SL: {sl3:.2f}
-TP: {tp3:.2f}
-Use: Only if price breaks High/Low strongly.
+TP1: {tp3_1:.2f} | TP2: {tp3_2:.2f} | TP3: {tp3_3:.2f}
 
-⚠️ RULE: Take ONLY 1 of the 3. Do NOT take all 3.
-Lot: 0.01 ONLY. Balance $20 - protect it.""")
+Pick ONLY 1. Write in Excel: Date, Hour, Entry, SL, TP1, TP2, TP3.""")
 
 def monitor():
     df_h1, df_m15 = get_data()
@@ -124,23 +133,27 @@ def monitor():
     spot = get_spot_price()
     if spot is None:
         spot = price_m15 - 25.0
-    ema50_m15 = float(df_m15['Close'].ewm(span=50).mean().iloc[-1])
-    diff = abs(spot - (ema50_m15 - 25.0))
-    if diff > 6.0:
-        send(f"""🔔 TRADE CHECK - PROTECT PROFIT
+    send(f"""🔔 LIVE UPDATE - Gold Now: {spot:.2f}
 
-Current Gold Price: {spot:.2f}
+If you are in a trade now, check:
 
-If your trade is in profit of +$0.50 or more:
-👉 MOVE SL TO ENTRY PRICE (Breakeven)
-Now you cannot lose.
+If price hit TP1 -> TP1 Hit
+Congratulations 🎉
+Move SL to Entry Price
 
-If your trade is in profit of +$1.00 or more:
-👉 CLOSE HALF or MOVE TP closer. Secure profit.
-Do not let a winning trade turn to losing trade.
+If price hit TP2 -> TP2 Hit
+Congratulations 🎉
+Close half, move SL to TP1
 
-If price hit your TP: Close and STOP for this session.
-If price hit your SL: Close and WAIT for next session (12 PM or 3 PM).""")
+If price hit TP3 -> TP3 Hit
+Congratulations 🎉
+Close trade now on {spot:.0f}
+
+If profit was high and now dropping -> Close trade now on {spot:.0f}
+Congratulations 🎉 - Secure profit, do not let it turn to loss.
+
+If price hit SL -> SL Hit
+Close trade, wait for next session.""")
 
 if len(sys.argv) > 1 and sys.argv[1] == "monitor":
     monitor()
