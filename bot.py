@@ -1,161 +1,189 @@
 import yfinance as yf
-import os
-import requests
-import sys
-from datetime import datetime, timezone
+import pandas as pd
+import requests, time, csv, os
+from datetime import datetime
 
-TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN")
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID")
+TELEGRAM_TOKEN = "PASTE_YOUR_TOKEN_HERE"
+CHAT_ID = "YOUR_CHAT_ID"
+JOURNAL_FILE = "journal.csv"
 
-def send(msg):
-    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+def send_telegram(msg):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     requests.post(url, data={"chat_id": CHAT_ID, "text": msg})
 
-def get_spot_price():
-    try:
-        r = requests.get("https://data-asg.goldprice.org/dbXRates/USD", timeout=10).json()
-        return float(r['items'][0]['xauPrice'])
-    except:
-        try:
-            r2 = requests.get("https://api.metals.live/v1/spot?metal=gold", timeout=10).json()
-            return float(r2[0]['price'])
-        except:
-            return None
-
-def check_news():
-    try:
-        url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
-        data = requests.get(url, timeout=10).json()
-        now = datetime.now(timezone.utc)
-        for event in data:
-            if event.get("country") != "USD":
-                continue
-            if event.get("impact") != "High":
-                continue
-            event_time_str = event.get("date") + " " + event.get("time", "00:00")
-            try:
-                event_time = datetime.strptime(event_time_str, "%Y-%m-%d %I:%M%p").replace(tzinfo=timezone.utc)
-            except:
-                continue
-            diff = abs((event_time - now).total_seconds() / 3600)
-            if diff < 1.5:
-                return event.get("title", "High Impact USD News")
-        return None
-    except:
-        return None
+def save_trade(date, direction, entry, sl, tp, result, pips):
+    if not os.path.exists(JOURNAL_FILE):
+        with open(JOURNAL_FILE, "w", newline="") as f:
+            csv.writer(f).writerow(["date","direction","entry","sl","tp","result","pips"])
+    with open(JOURNAL_FILE, "a", newline="") as f:
+        csv.writer(f).writerow([date, direction, entry, sl, tp, result, pips])
 
 def get_data():
-    df_h1 = yf.download("GC=F", period="5d", interval="1h")
-    df_h1 = df_h1.dropna()
-    if hasattr(df_h1.columns, 'get_level_values'):
-        try: df_h1.columns = df_h1.columns.get_level_values(0)
-        except: pass
-    df_m15 = yf.download("GC=F", period="5d", interval="15m")
-    df_m15 = df_m15.dropna()
-    if hasattr(df_m15.columns, 'get_level_values'):
-        try: df_m15.columns = df_m15.columns.get_level_values(0)
-        except: pass
-    return df_h1, df_m15
+    df = yf.download("GC=F", interval="5m", period="2d", progress=False, auto_adjust=True)
+    df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
+    df['EMA50'] = df['Close'].ewm(span=50).mean()
+    df['EMA200'] = df['Close'].ewm(span=200).mean()
+    # RSI
+    delta = df['Close'].diff()
+    gain = delta.where(delta > 0, 0).rolling(14).mean()
+    loss = -delta.where(delta < 0, 0).rolling(14).mean()
+    df['RSI'] = 100 - (100 / (1 + gain/loss))
+    return df
 
-def send_signals():
-    news = check_news()
-    if news:
-        send(f"⚪ NO TRADE - HIGH IMPACT NEWS\n\nNews: {news}")
+active = None
+signals_today = 0
+last_day = ""
+sessions_done = set()
+
+def get_session(hour):
+    if 1 <= hour <= 6:
+        return "early_morning"
+    if 7 <= hour <= 11:
+        return "morning"
+    if 12 <= hour <= 16:
+        return "afternoon"
+    if 17 <= hour <= 21:
+        return "evening"
+    return None
+
+def run():
+    global active, signals_today, last_day, sessions_done
+    now = datetime.now()
+    today_str = now.strftime("%d/%m")
+    hour = now.hour
+
+    # Reset daily count
+    if today_str != last_day:
+        last_day = today_str
+        signals_today = 0
+        sessions_done = set()
+
+    df = get_data()
+    last = df.iloc[-1]
+    price = float(last['Close'])
+    ema200 = float(last['EMA200'])
+    ema50 = float(last['EMA50'])
+    rsi = float(last['RSI'])
+
+    # ===== STEP 1 - SIGNAL ALONE =====
+    if active is None:
+        session = get_session(hour)
+        # Only in best sessions, max 1 per session, max 4 per day
+        if session is None or session in sessions_done or signals_today >= 4:
+            return
+
+        # Strong setup only - not every candle
+        is_buy = price > ema200 and ema50 > ema200 and rsi < 65
+        is_sell = price < ema200 and ema50 < ema200 and rsi > 35
+
+        if is_sell:
+            entry = round(price, 2)
+            sl = round(price + 5, 2)
+            tp1 = round(price - 3, 2)
+            tp2 = round(price - 5, 2)
+            tp3 = round(price - 7, 2)
+            tp4 = round(price - 10, 2)
+            active = {"dir":"SELL","entry":entry,"sl":sl,"tp1":tp1,"tp2":tp2,"tp3":tp3,"tp4":tp4,"stage":0}
+            sessions_done.add(session)
+            signals_today += 1
+            send_telegram(f"Instant Execution Signal\n\nXAUUSD SELL NOW\n\nABOVE {entry}\n\nSL: {sl}\nTP1: {tp1}\nTP2: {tp2}\nTP3: {tp3}\nTP4: {tp4}\n\nAs Always, Trade Safe with the appropriate lot size and EP Range.")
+            print("SELL SIGNAL", entry)
+        elif is_buy:
+            entry = round(price, 2)
+            sl = round(price - 5, 2)
+            tp1 = round(price + 3, 2)
+            tp2 = round(price + 5, 2)
+            tp3 = round(price + 7, 2)
+            tp4 = round(price + 10, 2)
+            active = {"dir":"BUY","entry":entry,"sl":sl,"tp1":tp1,"tp2":tp2,"tp3":tp3,"tp4":tp4,"stage":0}
+            sessions_done.add(session)
+            signals_today += 1
+            send_telegram(f"Instant Execution Signal\n\nXAUUSD BUY NOW\n\nBELOW {entry}\n\nSL: {sl}\nTP1: {tp1}\nTP2: {tp2}\nTP3: {tp3}\nTP4: {tp4}\n\nAs Always, Trade Safe with the appropriate lot size and EP Range.")
+            print("BUY SIGNAL", entry)
         return
-    df_h1, df_m15 = get_data()
-    price_h1 = float(df_h1['Close'].iloc[-1])
-    ema200_h1 = float(df_h1['Close'].ewm(span=200).mean().iloc[-1])
-    ema50_h1 = float(df_h1['Close'].ewm(span=50).mean().iloc[-1])
-    price_m15 = float(df_m15['Close'].iloc[-1])
-    ema50_m15 = float(df_m15['Close'].ewm(span=50).mean().iloc[-1])
-    high_20 = float(df_m15['High'].tail(20).max())
-    low_20 = float(df_m15['Low'].tail(20).min())
-    spot = get_spot_price()
-    if spot is None:
-        spot = price_m15 - 25.0
-    is_up = price_h1 > ema200_h1 and price_h1 > ema50_h1 and price_m15 > ema50_m15
-    is_down = price_h1 < ema200_h1 and price_h1 < ema50_h1 and price_m15 < ema50_m15
-    if not is_up and not is_down:
-        send(f"⚪ NO TRADE\n\nSpot: {spot:.2f}\nNo clear trend, we wait for next best hour.")
+
+    # ===== STEP 2 - TRADE IS RUNNING, TELL MODIFY / CLOSE =====
+    d = active
+    today = today_str
+
+    if d["dir"] == "SELL":
+        # SL HIT
+        if price >= d["sl"]:
+            send_telegram("SL hit\n\nWe take full responsibility")
+            save_trade(today, "SELL", d["entry"], d["sl"], d["tp3"], "LOSS", -50)
+            active = None
+            return
+        # TP4 HIT - Final
+        if price <= d["tp4"]:
+            send_telegram("TP4 Hit\n\nClose Trade Now\nCongratulations 🎉🎈🍾")
+            save_trade(today, "SELL", d["entry"], d["sl"], d["tp4"], "WIN", 100)
+            active = None
+            return
+        # TP3 HIT
+        if d["stage"] == 2 and price <= d["tp3"]:
+            send_telegram("TP3 Hit\n\nCongratulations 🎉")
+            d["stage"] = 3
+            return
+        # TP2 HIT - Modify to secure profit
+        if d["stage"] == 1 and price <= d["tp2"]:
+            new_sl = round(d["entry"] - 2, 2)
+            send_telegram(f"TP2 Hit\nModify SL to {new_sl} to secure some profits")
+            d["stage"] = 2
+            return
+        # TP1 HIT - Modify to entry
+        if d["stage"] == 0 and price <= d["tp1"]:
+            send_telegram(f"TP1 Hit\nModify SL to {d['entry']} to secure trade")
+            d["stage"] = 1
+            return
+
+    if d["dir"] == "BUY":
+        if price <= d["sl"]:
+            send_telegram("SL hit\n\nWe take full responsibility")
+            save_trade(today, "BUY", d["entry"], d["sl"], d["tp3"], "LOSS", -50)
+            active = None
+            return
+        if price <= d["tp4"]:
+            pass
+        if price >= d["tp4"]:
+            send_telegram("TP4 Hit\n\nClose Trade Now\nCongratulations 🎉🎈🍾")
+            save_trade(today, "BUY", d["entry"], d["sl"], d["tp4"], "WIN", 100)
+            active = None
+            return
+        if d["stage"] == 2 and price >= d["tp3"]:
+            send_telegram("TP3 Hit\n\nCongratulations 🎉")
+            d["stage"] = 3
+            return
+        if d["stage"] == 1 and price >= d["tp2"]:
+            new_sl = round(d["entry"] + 2, 2)
+            send_telegram(f"TP2 Hit\nModify SL to {new_sl} to secure some profits")
+            d["stage"] = 2
+            return
+        if d["stage"] == 0 and price >= d["tp1"]:
+            send_telegram(f"TP1 Hit\nModify SL to {d['entry']} to secure trade")
+            d["stage"] = 1
+            return
+
+def weekly_report():
+    if not os.path.exists(JOURNAL_FILE):
         return
-    direction = "BUY" if is_up else "SELL"
-    word = "BELOW" if is_up else "ABOVE"
-    sign = 1 if is_up else -1
-    e1 = spot
-    sl1 = e1 - sign*12.0
-    tp1_1 = e1 + sign*6.0
-    tp1_2 = e1 + sign*13.0
-    tp1_3 = e1 + sign*20.0
-    e2 = float(df_m15['Close'].ewm(span=50).mean().iloc[-1]) - 25.0
-    if (direction == "BUY" and e2 >= spot) or (direction == "SELL" and e2 <= spot):
-        e2 = spot
-    sl2 = e2 - sign*12.0
-    tp2_1 = e2 + sign*6.0
-    tp2_2 = e2 + sign*13.0
-    tp2_3 = e2 + sign*20.0
-    e3 = (high_20 - 25.0) if is_up else (low_20 - 25.0)
-    if (direction == "BUY" and e3 <= spot) or (direction == "SELL" and e3 >= spot):
-        e3 = spot
-    sl3 = e3 - sign*12.0
-    tp3_1 = e3 + sign*6.0
-    tp3_2 = e3 + sign*13.0
-    tp3_3 = e3 + sign*20.0
-    send(f"""Instant Execution Signal
+    df = pd.read_csv(JOURNAL_FILE)
+    gross_profit = df[df['pips']>0]['pips'].sum()
+    gross_loss = df[df['pips']<0]['pips'].sum()
+    net = gross_profit + gross_loss
+    msg = "Our Weekly Signal Performance Report\n\n"
+    for date, group in df.groupby("date"):
+        msg += f"{date}\n"
+        for _, row in group.iterrows():
+            icon = "✅" if row['pips']>0 else "❌"
+            msg += f"XAUUSD: {int(row['pips'])}{icon}\n"
+        msg += "\n"
+    msg += f"Gross Loss: {int(gross_loss)} pips❌\nGross Profit: +{int(gross_profit)} pips✅\nNet Profit: +{int(net)} pips✅\n\n0.01 (Lot size) = +${net*0.1:.2f}"
+    send_telegram(msg)
 
-XAUUSD {direction} NOW
-{word} {e1:.0f}
-
-SL: {sl1:.0f}
-TP1: {tp1_1:.0f}
-TP2: {tp1_2:.2f}
-TP3: {tp1_3:.2f}
-
-As Always, Trade Safe with the appropriate lot size and EP Range.
-Lot: 0.01
-
---- SIGNAL 2: PULLBACK ---
-XAUUSD {direction} LIMIT
-Entry: {e2:.2f}
-SL: {sl2:.2f}
-TP1: {tp2_1:.2f} | TP2: {tp2_2:.2f} | TP3: {tp2_3:.2f}
-
---- SIGNAL 3: BREAKOUT ---
-XAUUSD {direction} STOP
-Entry: {e3:.2f}
-SL: {sl3:.2f}
-TP1: {tp3_1:.2f} | TP2: {tp3_2:.2f} | TP3: {tp3_3:.2f}
-
-Pick ONLY 1. Write in Excel: Date, Hour, Entry, SL, TP1, TP2, TP3.""")
-
-def monitor():
-    df_h1, df_m15 = get_data()
-    price_m15 = float(df_m15['Close'].iloc[-1])
-    spot = get_spot_price()
-    if spot is None:
-        spot = price_m15 - 25.0
-    send(f"""🔔 LIVE UPDATE - Gold Now: {spot:.2f}
-
-If you are in a trade now, check:
-
-If price hit TP1 -> TP1 Hit
-Congratulations 🎉
-Move SL to Entry Price
-
-If price hit TP2 -> TP2 Hit
-Congratulations 🎉
-Close half, move SL to TP1
-
-If price hit TP3 -> TP3 Hit
-Congratulations 🎉
-Close trade now on {spot:.0f}
-
-If profit was high and now dropping -> Close trade now on {spot:.0f}
-Congratulations 🎉 - Secure profit, do not let it turn to loss.
-
-If price hit SL -> SL Hit
-Close trade, wait for next session.""")
-
-if len(sys.argv) > 1 and sys.argv[1] == "monitor":
-    monitor()
-else:
-    send_signals()
+# Run every 5 mins
+while True:
+    try:
+        run()
+    except Exception as e:
+        print("Error", e)
+    time.sleep(300)
