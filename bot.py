@@ -54,136 +54,114 @@ def run():
 
     # Reset daily count
     if today_str != last_day:
-        last_day = today_str
-        signals_today = 0
-        sessions_done = set()
+import yfinance as yf
+import pandas as pd
+import requests, csv, os, json
+from datetime import datetime
 
-    df = get_data()
-    last = df.iloc[-1]
-    price = float(last['Close'])
-    ema200 = float(last['EMA200'])
-    ema50 = float(last['EMA50'])
-    rsi = float(last['RSI'])
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
+CHAT_ID = os.environ.get("CHAT_ID")
+STATE_FILE = "state.json"
+JOURNAL_FILE = "journal.csv"
 
-    # ===== STEP 1 - SIGNAL ALONE =====
-    if active is None:
-        session = get_session(hour)
-        # Only in best sessions, max 1 per session, max 4 per day
-        if session is None or session in sessions_done or signals_today >= 4:
-            return
+def send(msg):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    requests.post(url, data={"chat_id": CHAT_ID, "text": msg})
 
-        # Strong setup only - not every candle
-        is_buy = price > ema200 and ema50 > ema200 and rsi < 65
-        is_sell = price < ema200 and ema50 < ema200 and rsi > 35
+def load_state():
+    if os.path.exists(STATE_FILE):
+        return json.load(open(STATE_FILE))
+    return {"active": None, "sessions_done": [], "day": ""}
 
-        if is_sell:
+def save_state(s):
+    json.dump(s, open(STATE_FILE, "w"))
+
+def save_trade(date, direction, entry, sl, tp, result, pips):
+    if not os.path.exists(JOURNAL_FILE):
+        with open(JOURNAL_FILE, "w", newline="") as f:
+            csv.writer(f).writerow(["date","direction","entry","sl","tp","result","pips"])
+    with open(JOURNAL_FILE, "a", newline="") as f:
+        csv.writer(f).writerow([date, direction, entry, sl, tp, result, pips])
+
+def get_session(h):
+    if 1 <= h <= 6: return "early_morning"
+    if 7 <= h <= 11: return "morning"
+    if 12 <= h <= 16: return "afternoon"
+    if 17 <= h <= 21: return "evening"
+    return None
+
+now = datetime.now()
+today = now.strftime("%d/%m")
+state = load_state()
+if state["day"] != today:
+    state = {"active": None, "sessions_done": [], "day": today}
+
+df = yf.download("GC=F", interval="5m", period="2d", progress=False, auto_adjust=True)
+df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
+df['EMA50'] = df['Close'].ewm(span=50).mean()
+df['EMA200'] = df['Close'].ewm(span=200).mean()
+delta = df['Close'].diff()
+gain = delta.where(delta > 0, 0).rolling(14).mean()
+loss = -delta.where(delta < 0, 0).rolling(14).mean()
+df['RSI'] = 100 - (100 / (1 + gain/loss))
+last = df.iloc[-1]
+price = float(last['Close'])
+ema200 = float(last['EMA200'])
+ema50 = float(last['EMA50'])
+rsi = float(last['RSI'])
+active = state["active"]
+
+if active is None:
+    session = get_session(now.hour)
+    if session and session not in state["sessions_done"] and len(state["sessions_done"]) < 4:
+        if price < ema200 and ema50 < ema200 and rsi > 35:
             entry = round(price, 2)
-            sl = round(price + 5, 2)
-            tp1 = round(price - 3, 2)
-            tp2 = round(price - 5, 2)
-            tp3 = round(price - 7, 2)
-            tp4 = round(price - 10, 2)
-            active = {"dir":"SELL","entry":entry,"sl":sl,"tp1":tp1,"tp2":tp2,"tp3":tp3,"tp4":tp4,"stage":0}
-            sessions_done.add(session)
-            signals_today += 1
-            send_telegram(f"Instant Execution Signal\n\nXAUUSD SELL NOW\n\nABOVE {entry}\n\nSL: {sl}\nTP1: {tp1}\nTP2: {tp2}\nTP3: {tp3}\nTP4: {tp4}\n\nAs Always, Trade Safe with the appropriate lot size and EP Range.")
-            print("SELL SIGNAL", entry)
-        elif is_buy:
+            state["active"] = {"dir":"SELL","entry":entry,"sl":round(price+5,2),"tp1":round(price-3,2),"tp2":round(price-5,2),"tp3":round(price-7,2),"tp4":round(price-10,2),"stage":0}
+            state["sessions_done"].append(session)
+            send(f"Instant Execution Signal\n\nXAUUSD SELL NOW\n\nABOVE {entry}\n\nSL: {state['active']['sl']}\nTP1: {state['active']['tp1']}\nTP2: {state['active']['tp2']}\nTP3: {state['active']['tp3']}\nTP4: {state['active']['tp4']}\n\nAs Always, Trade Safe with the appropriate lot size and EP Range.")
+        elif price > ema200 and ema50 > ema200 and rsi < 65:
             entry = round(price, 2)
-            sl = round(price - 5, 2)
-            tp1 = round(price + 3, 2)
-            tp2 = round(price + 5, 2)
-            tp3 = round(price + 7, 2)
-            tp4 = round(price + 10, 2)
-            active = {"dir":"BUY","entry":entry,"sl":sl,"tp1":tp1,"tp2":tp2,"tp3":tp3,"tp4":tp4,"stage":0}
-            sessions_done.add(session)
-            signals_today += 1
-            send_telegram(f"Instant Execution Signal\n\nXAUUSD BUY NOW\n\nBELOW {entry}\n\nSL: {sl}\nTP1: {tp1}\nTP2: {tp2}\nTP3: {tp3}\nTP4: {tp4}\n\nAs Always, Trade Safe with the appropriate lot size and EP Range.")
-            print("BUY SIGNAL", entry)
-        return
-
-    # ===== STEP 2 - TRADE IS RUNNING, TELL MODIFY / CLOSE =====
+            state["active"] = {"dir":"BUY","entry":entry,"sl":round(price-5,2),"tp1":round(price+3,2),"tp2":round(price+5,2),"tp3":round(price+7,2),"tp4":round(price+10,2),"stage":0}
+            state["sessions_done"].append(session)
+            send(f"Instant Execution Signal\n\nXAUUSD BUY NOW\n\nBELOW {entry}\n\nSL: {state['active']['sl']}\nTP1: {state['active']['tp1']}\nTP2: {state['active']['tp2']}\nTP3: {state['active']['tp3']}\nTP4: {state['active']['tp4']}\n\nAs Always, Trade Safe with the appropriate lot size and EP Range.")
+else:
     d = active
-    today = today_str
-
     if d["dir"] == "SELL":
-        # SL HIT
         if price >= d["sl"]:
-            send_telegram("SL hit\n\nWe take full responsibility")
+            send("SL hit\n\nWe take full responsibility")
             save_trade(today, "SELL", d["entry"], d["sl"], d["tp3"], "LOSS", -50)
-            active = None
-            return
-        # TP4 HIT - Final
-        if price <= d["tp4"]:
-            send_telegram("TP4 Hit\n\nClose Trade Now\nCongratulations 🎉🎈🍾")
+            state["active"] = None
+        elif price <= d["tp4"]:
+            send("TP4 Hit\n\nClose Trade Now\nCongratulations 🎉🎈🍾")
             save_trade(today, "SELL", d["entry"], d["sl"], d["tp4"], "WIN", 100)
-            active = None
-            return
-        # TP3 HIT
-        if d["stage"] == 2 and price <= d["tp3"]:
-            send_telegram("TP3 Hit\n\nCongratulations 🎉")
+            state["active"] = None
+        elif d["stage"] == 2 and price <= d["tp3"]:
+            send("TP3 Hit\n\nCongratulations 🎉")
             d["stage"] = 3
-            return
-        # TP2 HIT - Modify to secure profit
-        if d["stage"] == 1 and price <= d["tp2"]:
-            new_sl = round(d["entry"] - 2, 2)
-            send_telegram(f"TP2 Hit\nModify SL to {new_sl} to secure some profits")
+        elif d["stage"] == 1 and price <= d["tp2"]:
+            send(f"TP2 Hit\nModify SL to {round(d['entry']-2,2)} to secure some profits")
             d["stage"] = 2
-            return
-        # TP1 HIT - Modify to entry
-        if d["stage"] == 0 and price <= d["tp1"]:
-            send_telegram(f"TP1 Hit\nModify SL to {d['entry']} to secure trade")
+        elif d["stage"] == 0 and price <= d["tp1"]:
+            send(f"TP1 Hit\nModify SL to {d['entry']} to secure trade")
             d["stage"] = 1
-            return
-
     if d["dir"] == "BUY":
         if price <= d["sl"]:
-            send_telegram("SL hit\n\nWe take full responsibility")
+            send("SL hit\n\nWe take full responsibility")
             save_trade(today, "BUY", d["entry"], d["sl"], d["tp3"], "LOSS", -50)
-            active = None
-            return
-        if price <= d["tp4"]:
-            pass
-        if price >= d["tp4"]:
-            send_telegram("TP4 Hit\n\nClose Trade Now\nCongratulations 🎉🎈🍾")
+            state["active"] = None
+        elif price >= d["tp4"]:
+            send("TP4 Hit\n\nClose Trade Now\nCongratulations 🎉🎈🍾")
             save_trade(today, "BUY", d["entry"], d["sl"], d["tp4"], "WIN", 100)
-            active = None
-            return
-        if d["stage"] == 2 and price >= d["tp3"]:
-            send_telegram("TP3 Hit\n\nCongratulations 🎉")
+            state["active"] = None
+        elif d["stage"] == 2 and price >= d["tp3"]:
+            send("TP3 Hit\n\nCongratulations 🎉")
             d["stage"] = 3
-            return
-        if d["stage"] == 1 and price >= d["tp2"]:
-            new_sl = round(d["entry"] + 2, 2)
-            send_telegram(f"TP2 Hit\nModify SL to {new_sl} to secure some profits")
+        elif d["stage"] == 1 and price >= d["tp2"]:
+            send(f"TP2 Hit\nModify SL to {round(d['entry']+2,2)} to secure some profits")
             d["stage"] = 2
-            return
-        if d["stage"] == 0 and price >= d["tp1"]:
-            send_telegram(f"TP1 Hit\nModify SL to {d['entry']} to secure trade")
+        elif d["stage"] == 0 and price >= d["tp1"]:
+            send(f"TP1 Hit\nModify SL to {d['entry']} to secure trade")
             d["stage"] = 1
-            return
 
-def weekly_report():
-    if not os.path.exists(JOURNAL_FILE):
-        return
-    df = pd.read_csv(JOURNAL_FILE)
-    gross_profit = df[df['pips']>0]['pips'].sum()
-    gross_loss = df[df['pips']<0]['pips'].sum()
-    net = gross_profit + gross_loss
-    msg = "Our Weekly Signal Performance Report\n\n"
-    for date, group in df.groupby("date"):
-        msg += f"{date}\n"
-        for _, row in group.iterrows():
-            icon = "✅" if row['pips']>0 else "❌"
-            msg += f"XAUUSD: {int(row['pips'])}{icon}\n"
-        msg += "\n"
-    msg += f"Gross Loss: {int(gross_loss)} pips❌\nGross Profit: +{int(gross_profit)} pips✅\nNet Profit: +{int(net)} pips✅\n\n0.01 (Lot size) = +${net*0.1:.2f}"
-    send_telegram(msg)
-
-# Run every 5 mins
-while True:
-    try:
-        run()
-    except Exception as e:
-        print("Error", e)
-    time.sleep(300)
+save_state(state)
+print("Done. Price:", price)
