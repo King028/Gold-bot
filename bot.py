@@ -39,8 +39,9 @@ def maybe_open(price, ema200, ema50, rsi):
     if session is None: return
     if session in state["sessions_done"]: return
     if len(state["sessions_done"]) >= 4: return
-    if price < ema200 and ema50 < ema200 and rsi > 35: open_sell(session, price)
-    if price > ema200 and ema50 > ema200 and rsi < 65: open_buy(session, price)
+    if abs(price - ema200) < 2: return
+    if price < ema200 and ema50 < ema200 and 35 <= rsi <= 55: open_sell(session, price)
+    if price > ema200 and ema50 > ema200 and 45 <= rsi <= 65: open_buy(session, price)
 def check_active(price):
     d = state["active"]
     if d["dir"] == "SELL": check_sell(price, d)
@@ -70,17 +71,21 @@ def close_trade(direction, d, result, pips):
     state["active"] = None
 now = datetime.now()
 today = now.strftime("%d/%m")
+if now.weekday() >= 5: print("Weekend, market closed"); exit()
+if today in ["25/12", "26/12", "01/01"]: print("Holiday, market closed"); exit()
 state = load_state()
 if state["day"] != today: state = {"active": None, "sessions_done": [], "day": today}
 df = yf.download("GC=F", interval="5m", period="2d", progress=False, auto_adjust=True)
 df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
+last_candle_time = df.index[-1].to_pydatetime().replace(tzinfo=None)
+if (now - last_candle_time).total_seconds() > 3600: print("Stale data, market closed"); exit()
 df['EMA50'] = df['Close'].ewm(span=50).mean()
 df['EMA200'] = df['Close'].ewm(span=200).mean()
 delta = df['Close'].diff()
 gain = delta.where(delta > 0, 0).rolling(14).mean()
 loss = -delta.where(delta < 0, 0).rolling(14).mean()
 df['RSI'] = 100 - (100 / (1 + gain/loss))
-last = df.iloc[-1]
+last = df.iloc[-2]
 price = float(last['Close'])
 ema200 = float(last['EMA200'])
 ema50 = float(last['EMA50'])
