@@ -1,36 +1,26 @@
-name: Gold Bot - Scheduled Runs
-
+name: Gold Bot
 on:
   schedule:
-    - cron: '0 8 * * 1-5'
-    - cron: '0 11 * * 1-5'
-    - cron: '0 14 * * 1-5'
-    - cron: '*/15 * * * 1-5'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
-
 permissions:
-  contents: read
-
+  contents: write
 jobs:
-  run-bot:
+  run:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-      - name: Run Gold Bot Signals
-        if: github.event.schedule == '0 8 * * 1-5' || github.event.schedule == '0 11 * * 1-5' || github.event.schedule == '0 14 * * 1-5' || github.event_name == 'workflow_dispatch'
+      - run: pip install yfinance pandas requests
+      - run: python bot.py
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python bot.py
-      - name: Run Monitor Check
-        if: github.event.schedule == '*/15 * * * 1-5'
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python bot.py monitor
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+      - run: |
+          git config user.name "bot"
+          git config user.email "bot@bot.com"
+          git add state.json journal.csv || true
+          git commit -m "save state" || true
+          git push || true
