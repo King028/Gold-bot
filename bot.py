@@ -35,18 +35,18 @@ def get_session(h):
     return None
 
 def open_sell(session, price):
-    entry = round(price, 2)
-    state["active"] = {"dir": "SELL", "entry": entry, "sl": round(price + 5, 2),
-        "tp1": round(price - 5, 2), "tp2": round(price - 10, 2),
-        "tp3": round(price - 15, 2), "tp4": round(price - 20, 2), "stage": 0}
+    entry = int(round(price))
+    state["active"] = {"dir": "SELL", "entry": entry, "sl": int(round(price + 5)),
+        "tp1": int(round(price - 5)), "tp2": int(round(price - 10)),
+        "tp3": int(round(price - 15)), "tp4": int(round(price - 20)), "stage": 0}
     state["sessions_done"].append(session)
     send(f"Instant Execution Signal\n\nXAUUSD SELL NOW\n\nABOVE {entry}\n\nSL: {state['active']['sl']}\nTP1: {state['active']['tp1']}\nTP2: {state['active']['tp2']}\nTP3: {state['active']['tp3']}\nTP4: {state['active']['tp4']}")
 
 def open_buy(session, price):
-    entry = round(price, 2)
-    state["active"] = {"dir": "BUY", "entry": entry, "sl": round(price - 5, 2),
-        "tp1": round(price + 5, 2), "tp2": round(price + 10, 2),
-        "tp3": round(price + 15, 2), "tp4": round(price + 20, 2), "stage": 0}
+    entry = int(round(price))
+    state["active"] = {"dir": "BUY", "entry": entry, "sl": int(round(price - 5)),
+        "tp1": int(round(price + 5)), "tp2": int(round(price + 10)),
+        "tp3": int(round(price + 15)), "tp4": int(round(price + 20)), "stage": 0}
     state["sessions_done"].append(session)
     send(f"Instant Execution Signal\n\nXAUUSD BUY NOW\n\nBELOW {entry}\n\nSL: {state['active']['sl']}\nTP1: {state['active']['tp1']}\nTP2: {state['active']['tp2']}\nTP3: {state['active']['tp3']}\nTP4: {state['active']['tp4']}")
 
@@ -93,7 +93,6 @@ state = load_state()
 if state["day"] != today: state = {"active": None, "sessions_done": [], "day": today}
 df = yf.download("GC=F", interval="5m", period="2d", progress=False, auto_adjust=True)
 df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
-# FIXED: compare in UTC, not Lagos vs New York
 now_utc = datetime.now(timezone.utc)
 last_candle_utc = df.index[-1].to_pydatetime()
 if last_candle_utc.tzinfo is None:
