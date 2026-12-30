@@ -1,5 +1,7 @@
 import yfinance as yf
 import pandas as pd
+import yfinance as yf
+import pandas as pd
 import requests, csv, os, json, time
 from datetime import datetime, timedelta, timezone
 
@@ -52,12 +54,22 @@ def open_buy(session, price):
 
 def maybe_open(price, ema200, ema50, rsi):
     session = get_session(now.hour)
-    if session is None: return
-    if session in state["sessions_done"]: return
-    if len(state["sessions_done"]) >= 4: return
-    if abs(price - ema200) < 3: return
+    if session is None: 
+        print(f"DEBUG: No session for hour {now.hour}")
+        return
+    if session in state["sessions_done"]: 
+        print(f"DEBUG: Session {session} already done")
+        return
+    if len(state["sessions_done"]) >= 4: 
+        print("DEBUG: 4 sessions done")
+        return
+    if abs(price - ema200) < 3: 
+        print(f"DEBUG: Blocked - Price too close to EMA200, diff {abs(price-ema200):.2f}")
+        return
     if price > ema200 and ema50 > ema200 and 30 <= rsi <= 60: open_sell(session, price)
-    if price < ema200 and ema50 < ema200 and 40 <= rsi <= 70: open_buy(session, price)
+    elif price < ema200 and ema50 < ema200 and 40 <= rsi <= 70: open_buy(session, price)
+    else:
+        print(f"DEBUG: No direction match - Price {price:.2f} EMA200 {ema200:.2f} EMA50 {ema50:.2f} RSI {rsi:.1f}")
 
 def check_active(price):
     d = state["active"]
@@ -92,7 +104,6 @@ if today in ["25/12", "26/12", "01/01"]: print("Holiday, market closed"); exit()
 state = load_state()
 if state["day"] != today: state = {"active": None, "sessions_done": [], "day": today}
 
-# FIXED: try GC=F, then backup XAUUSD=X, and don't crash on empty data
 df = pd.DataFrame()
 for ticker in ["GC=F", "XAUUSD=X", "XAU=X"]:
     try:
@@ -131,3 +142,4 @@ if state["active"] is None: maybe_open(price, ema200, ema50, rsi)
 if state["active"] is not None: check_active(price)
 save_state(state)
 print("Done. Price:", price)
+print(f"DEBUG EMA50: {ema50:.2f} EMA200: {ema200:.2f} RSI: {rsi:.1f} Diff: {abs(price-ema200):.2f} Session: {get_session(now.hour)}")
