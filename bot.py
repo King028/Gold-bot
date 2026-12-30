@@ -1,7 +1,7 @@
 import yfinance as yf
 import pandas as pd
 import requests, csv, os, json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
@@ -93,10 +93,25 @@ state = load_state()
 if state["day"] != today: state = {"active": None, "sessions_done": [], "day": today}
 df = yf.download("GC=F", interval="5m", period="2d", progress=False, auto_adjust=True)
 df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
-last_candle_time = df.index[-1].to_pydatetime().replace(tzinfo=None)
-if (now - last_candle_time).total_seconds() > 10800: print("Stale data, market closed"); exit()
+# FIXED: compare in UTC, not Lagos vs New York
+now_utc = datetime.now(timezone.utc)
+last_candle_utc = df.index[-1].to_pydatetime()
+if last_candle_utc.tzinfo is None:
+    last_candle_utc = last_candle_utc.replace(tzinfo=timezone.utc)
+last_candle_utc = last_candle_utc.astimezone(timezone.utc)
+if (now_utc - last_candle_utc).total_seconds() > 10800: print("Stale data, market closed"); exit()
 df["EMA50"] = df["Close"].ewm(span=50).mean()
 df["EMA200"] = df["Close"].ewm(span=200).mean()
 delta = df["Close"].diff()
 gain = delta.where(delta > 0, 0).rolling(14).mean()
-loss = -delta.where
+loss = -delta.where(delta < 0, 0).rolling(14).mean()
+df["RSI"] = 100 - (100 / (1 + gain / loss))
+last = df.iloc[-1]
+price = float(last["Close"])
+ema200 = float(last["EMA200"])
+ema50 = float(last["EMA50"])
+rsi = float(last["RSI"])
+if state["active"] is None: maybe_open(price, ema200, ema50, rsi)
+if state["active"] is not None: check_active(price)
+save_state(state)
+print("Done. Price:", price)
