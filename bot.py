@@ -1,6 +1,6 @@
 import yfinance as yf
 import pandas as pd
-import requests, csv, os, json
+import requests, csv, os, json, time
 from datetime import datetime, timedelta, timezone
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
@@ -91,7 +91,24 @@ if now.weekday() >= 5: print("Weekend, market closed"); exit()
 if today in ["25/12", "26/12", "01/01"]: print("Holiday, market closed"); exit()
 state = load_state()
 if state["day"] != today: state = {"active": None, "sessions_done": [], "day": today}
-df = yf.download("GC=F", interval="5m", period="2d", progress=False, auto_adjust=True)
+
+# FIXED: try GC=F, then backup XAUUSD=X, and don't crash on empty data
+df = pd.DataFrame()
+for ticker in ["GC=F", "XAUUSD=X", "XAU=X"]:
+    try:
+        df = yf.download(ticker, interval="5m", period="2d", progress=False, auto_adjust=True)
+        if df is not None and not df.empty:
+            print(f"Using ticker: {ticker}")
+            break
+    except Exception as e:
+        print(f"Ticker {ticker} failed: {e}")
+    time.sleep(2)
+
+if df is None or df.empty:
+    print("No price data from Yahoo, will retry next run")
+    save_state(state)
+    exit()
+
 df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
 now_utc = datetime.now(timezone.utc)
 last_candle_utc = df.index[-1].to_pydatetime()
