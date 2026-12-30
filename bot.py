@@ -67,4 +67,36 @@ def check_active(price):
 def check_sell(price, d):
     if price >= d["sl"]: close_trade("SELL", d, "LOSS", -50)
     if price <= d["tp4"]: close_trade("SELL", d, "WIN", 100)
-    if d["stage"] == 2 and price <= d["tp3"]: send("TP3 Hit\n\n
+    if d["stage"] == 2 and price <= d["tp3"]: send("TP3 Hit\n\nCongratulations\nModify SL to TP1"); d["stage"] = 3
+    if d["stage"] == 1 and price <= d["tp2"]: send("TP2 Hit\n\nModify SL to entry"); d["stage"] = 2
+    if d["stage"] == 0 and price <= d["tp1"]: send("TP1 Hit\n\nModify SL to entry"); d["stage"] = 1
+
+def check_buy(price, d):
+    if price <= d["sl"]: close_trade("BUY", d, "LOSS", -50)
+    if price >= d["tp4"]: close_trade("BUY", d, "WIN", 100)
+    if d["stage"] == 2 and price >= d["tp3"]: send("TP3 Hit\n\nCongratulations\nModify SL to TP1"); d["stage"] = 3
+    if d["stage"] == 1 and price >= d["tp2"]: send("TP2 Hit\n\nModify SL to entry"); d["stage"] = 2
+    if d["stage"] == 0 and price >= d["tp1"]: send("TP1 Hit\n\nModify SL to entry"); d["stage"] = 1
+
+def close_trade(direction, d, result, pips):
+    if result == "LOSS": send("SL Hit\n\nWe take full responsibility")
+    if result == "WIN": send("TP4 Hit\n\nClose Trade Now\n\nCongratulations")
+    save_trade(date, direction, d["entry"], d["sl"], d["tp4"], result, pips)
+    state["active"] = None
+
+now = datetime.now() + timedelta(hours=1)
+date = now.strftime("%Y-%m-%d")
+today = now.strftime("%d/%m")
+if now.weekday() >= 5: print("Weekend, market closed"); exit()
+if today in ["25/12", "26/12", "01/01"]: print("Holiday, market closed"); exit()
+state = load_state()
+if state["day"] != today: state = {"active": None, "sessions_done": [], "day": today}
+df = yf.download("GC=F", interval="5m", period="2d", progress=False, auto_adjust=True)
+df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
+last_candle_time = df.index[-1].to_pydatetime().replace(tzinfo=None)
+if (now - last_candle_time).total_seconds() > 10800: print("Stale data, market closed"); exit()
+df["EMA50"] = df["Close"].ewm(span=50).mean()
+df["EMA200"] = df["Close"].ewm(span=200).mean()
+delta = df["Close"].diff()
+gain = delta.where(delta > 0, 0).rolling(14).mean()
+loss = -delta.where
