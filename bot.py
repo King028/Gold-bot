@@ -59,8 +59,8 @@ def maybe_open(price, ema200, ema50, rsi):
     if abs(price - ema200) < 3:
         print(f"DEBUG: Blocked - Price too close to EMA200, diff {abs(price-ema200):.2f}")
         return
-    if price > ema200 and ema50 > ema200 and 20 <= rsi <= 65: open_sell(session, price)
-    elif price < ema200 and ema50 < ema200 and 35 <= rsi <= 75: open_buy(session, price)
+    if price > ema200 and ema50 > ema200 and 20 <= rsi <= 70: open_sell(session, price)
+    elif price < ema200 and ema50 < ema200 and 30 <= rsi <= 80: open_buy(session, price)
     else:
         print(f"DEBUG: No direction match - Price {price:.2f} EMA200 {ema200:.2f} EMA50 {ema50:.2f} RSI {rsi:.1f}")
 
