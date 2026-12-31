@@ -9,7 +9,11 @@ JOURNAL_FILE = "journal.csv"
 
 def send(msg):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    requests.post(url, data={"chat_id": CHAT_ID, "text": msg})
+    try:
+        r = requests.post(url, data={"chat_id": CHAT_ID, "text": msg}, timeout=15)
+        print(f"TELEGRAM SEND: status {r.status_code} response {r.text[:200]}")
+    except Exception as e:
+        print(f"TELEGRAM SEND FAILED: {e}")
 
 def load_state():
     if os.path.exists(STATE_FILE):
