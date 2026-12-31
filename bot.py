@@ -1,4 +1,3 @@
-import yfinance as yf
 import pandas as pd
 import requests, csv, os, json, time, random
 from datetime import datetime, timedelta, timezone
@@ -7,7 +6,6 @@ TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 STATE_FILE = "state.json"
 JOURNAL_FILE = "journal.csv"
-HISTORY_FILE = "price_history.csv"
 
 def send(msg):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
@@ -100,19 +98,16 @@ state = load_state()
 if state["day"] != today: state = {"active": None, "sessions_done": [], "day": today}
 
 df = pd.DataFrame()
-headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 try:
-    url = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?range=2d&interval=5m"
-    r = requests.get(url, headers=headers, timeout=20)
-    j = r.json()
-    res = j["chart"]["result"][0]
-    ts = res["timestamp"]
-    closes = res["indicators"]["quote"][0]["close"]
-    df = pd.DataFrame({"Close": closes}, index=pd.to_datetime(ts, unit="s", utc=True))
-    df = df.dropna()
-    print("Using Yahoo Chart API")
+    url = "https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=5m&limit=500"
+    r = requests.get(url, timeout=20)
+    data = r.json()
+    closes = [float(x[4]) for x in data]
+    times = [int(x[0]) for x in data]
+    df = pd.DataFrame({"Close": closes}, index=pd.to_datetime(times, unit="ms", utc=True))
+    print("Using Binance PAXG")
 except Exception as e:
-    print(f"Yahoo Chart API failed: {e}")
+    print(f"Binance failed: {e}")
     df = pd.DataFrame()
 
 if df is None or df.empty:
@@ -120,16 +115,8 @@ if df is None or df.empty:
     try:
         r = requests.get("https://api.gold-api.com/price/XAU", timeout=15)
         live = float(r.json()["price"])
+        df = pd.DataFrame({"Close": [live]}, index=[pd.Timestamp.now(timezone.utc)])
         print(f"Using Gold-API backup, live price {live}")
-        # Build history from saved file + live price
-        if os.path.exists(HISTORY_FILE):
-            df = pd.read_csv(HISTORY_FILE, index_col=0, parse_dates=True)
-        else:
-            df = pd.DataFrame(columns=["Close"])
-        new_row = pd.DataFrame({"Close": [live]}, index=[pd.Timestamp.now(timezone.utc)])
-        df = pd.concat([df, new_row])
-        df = df.tail(500)
-        df.to_csv(HISTORY_FILE)
     except Exception as e:
         print(f"Gold-API failed: {e}")
         df = pd.DataFrame()
@@ -140,12 +127,6 @@ if df is None or df.empty:
     exit()
 
 df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
-now_utc = datetime.now(timezone.utc)
-last_candle_utc = df.index[-1].to_pydatetime()
-if last_candle_utc.tzinfo is None:
-    last_candle_utc = last_candle_utc.replace(tzinfo=timezone.utc)
-last_candle_utc = last_candle_utc.astimezone(timezone.utc)
-if (now_utc - last_candle_utc).total_seconds() > 10800 and len(df) > 5: print("Stale data, market closed"); exit()
 df["EMA50"] = df["Close"].ewm(span=50).mean()
 df["EMA200"] = df["Close"].ewm(span=200).mean()
 delta = df["Close"].diff()
