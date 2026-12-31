@@ -99,16 +99,34 @@ if state["day"] != today: state = {"active": None, "sessions_done": [], "day": t
 
 df = pd.DataFrame()
 try:
-    url = "https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=5m&limit=500"
+    url = "https://api.exchange.coinbase.com/products/PAXG-USD/candles?granularity=300"
     r = requests.get(url, timeout=20)
     data = r.json()
+    # Coinbase returns [time, low, high, open, close, volume] newest first
+    data = sorted(data, key=lambda x: x[0])
     closes = [float(x[4]) for x in data]
     times = [int(x[0]) for x in data]
-    df = pd.DataFrame({"Close": closes}, index=pd.to_datetime(times, unit="ms", utc=True))
-    print("Using Binance PAXG")
+    df = pd.DataFrame({"Close": closes}, index=pd.to_datetime(times, unit="s", utc=True))
+    print("Using Coinbase PAXG")
 except Exception as e:
-    print(f"Binance failed: {e}")
+    print(f"Coinbase failed: {e}")
     df = pd.DataFrame()
+
+if df is None or df.empty:
+    print("Trying Kraken backup...")
+    try:
+        url = "https://api.kraken.com/0/public/OHLC?pair=PAXGUSD&interval=5"
+        r = requests.get(url, timeout=20)
+        j = r.json()
+        key = list(j["result"].keys())[0]
+        rows = j["result"][key]
+        closes = [float(x[4]) for x in rows]
+        times = [int(x[0]) for x in rows]
+        df = pd.DataFrame({"Close": closes}, index=pd.to_datetime(times, unit="s", utc=True))
+        print("Using Kraken PAXG")
+    except Exception as e:
+        print(f"Kraken failed: {e}")
+        df = pd.DataFrame()
 
 if df is None or df.empty:
     print("Trying Gold-API backup...")
