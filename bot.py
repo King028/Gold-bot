@@ -7,6 +7,7 @@ TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 STATE_FILE = "state.json"
 JOURNAL_FILE = "journal.csv"
+HISTORY_FILE = "price_history.csv"
 
 def send(msg):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
@@ -119,8 +120,16 @@ if df is None or df.empty:
     try:
         r = requests.get("https://api.gold-api.com/price/XAU", timeout=15)
         live = float(r.json()["price"])
-        df = pd.DataFrame({"Close": [live]}, index=[pd.Timestamp.now(timezone.utc)])
         print(f"Using Gold-API backup, live price {live}")
+        # Build history from saved file + live price
+        if os.path.exists(HISTORY_FILE):
+            df = pd.read_csv(HISTORY_FILE, index_col=0, parse_dates=True)
+        else:
+            df = pd.DataFrame(columns=["Close"])
+        new_row = pd.DataFrame({"Close": [live]}, index=[pd.Timestamp.now(timezone.utc)])
+        df = pd.concat([df, new_row])
+        df = df.tail(500)
+        df.to_csv(HISTORY_FILE)
     except Exception as e:
         print(f"Gold-API failed: {e}")
         df = pd.DataFrame()
@@ -136,7 +145,7 @@ last_candle_utc = df.index[-1].to_pydatetime()
 if last_candle_utc.tzinfo is None:
     last_candle_utc = last_candle_utc.replace(tzinfo=timezone.utc)
 last_candle_utc = last_candle_utc.astimezone(timezone.utc)
-if (now_utc - last_candle_utc).total_seconds() > 10800: print("Stale data, market closed"); exit()
+if (now_utc - last_candle_utc).total_seconds() > 10800 and len(df) > 5: print("Stale data, market closed"); exit()
 df["EMA50"] = df["Close"].ewm(span=50).mean()
 df["EMA200"] = df["Close"].ewm(span=200).mean()
 delta = df["Close"].diff()
@@ -148,6 +157,7 @@ price = float(last["Close"])
 ema200 = float(last["EMA200"])
 ema50 = float(last["EMA50"])
 rsi = float(last["RSI"])
+if pd.isna(rsi): rsi = 50.0
 if state["active"] is None: maybe_open(price, ema200, ema50, rsi)
 if state["active"] is not None: check_active(price)
 save_state(state)
